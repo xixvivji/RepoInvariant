@@ -1,4 +1,4 @@
-"""Cross-check a canonical Java major across repository version declarations."""
+"""Cross-check canonical runtime majors across repository version declarations."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
-from repoinvariant.config import VERSION_JAVA_DEFAULTS, discover_files
+from repoinvariant.config import VERSION_DEFAULTS, discover_files
 from repoinvariant.diagnostics import ScannerDiagnostics, SourceDiagnostics
 from repoinvariant.filesystem import (
     MAX_SCAN_BYTES,
@@ -26,25 +26,29 @@ from repoinvariant.models import Finding, Location, ScanResult, Severity
 from repoinvariant.policy import apply_rule_policy
 from repoinvariant.resource_budget import ScanBudget, ScanLimits
 
-_SOURCE_NAMES = (
-    "gradle",
-    "maven",
-    "version_files",
-    "dockerfiles",
-    "compose",
-    "workflows",
-    "docs",
-)
 _SOURCE_LABELS = {
     "gradle": "Gradle",
     "maven": "Maven",
-    "version_files": "Java version file",
     "dockerfiles": "Dockerfile",
     "compose": "Compose",
     "workflows": "GitHub Actions",
     "docs": "documentation",
 }
-_JAVA_MAJOR_RE = re.compile(r"^[1-9][0-9]{0,2}$", re.ASCII)
+_RUNTIME_LABELS = {"java": "Java", "node": "Node.js"}
+_MAJOR_RE = re.compile(r"^[1-9][0-9]{0,2}$", re.ASCII)
+_NODE_LITERAL_RE = re.compile(
+    r"v?(?P<major>[1-9][0-9]{0,2})(?:\.(?:[xX*]|[0-9]+(?:\.(?:[0-9]+|[xX*]))?))?",
+    re.ASCII,
+)
+_NODE_IMAGE_TAG_RE = re.compile(
+    r"(?P<major>[1-9][0-9]{0,2})(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?",
+    re.ASCII,
+)
+_NODE_VERSION_FILES = frozenset({".nvmrc", ".node-version"})
+_OFFICIAL_NODE_IMAGES = frozenset(
+    {"node", "library/node", "docker.io/node", "docker.io/library/node",
+     "registry-1.docker.io/library/node"}
+)
 _VERSION_LITERAL_RE = re.compile(
     r"^(?P<major>[1-9][0-9]{0,2})"
     r"(?:(?:\.(?:[0-9]+|[xX*]))+|[uU][0-9]+)?"
@@ -95,6 +99,7 @@ _DOCKER_FROM_RE = re.compile(
     r"^\s*FROM(?:\s+--[^\s]+)*\s+(?P<image>[^\s]+)",
     re.IGNORECASE,
 )
+_DOCKER_STAGE_RE = re.compile(r"\s+AS\s+(?P<name>[A-Za-z0-9_.-]+)(?:\s|$)", re.IGNORECASE)
 _ARG_REFERENCE_RE = re.compile(
     r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|"
     r"(?P<plain>[A-Za-z_][A-Za-z0-9_]*))"
@@ -721,6 +726,38 @@ def _scan_java_version_file(
     return [_Declaration("version_files", location, None)]
 
 
+def _node_major(value: str) -> str | None:
+    match = _NODE_LITERAL_RE.fullmatch(value.strip())
+    return match.group("major") if match else None
+
+
+def _scan_node_version_file(
+    root: Path,
+    path: Path,
+    cache: dict[Path, tuple[Location, str | None]],
+    budget: ScanBudget,
+) -> list[_Declaration]:
+    relative = path.relative_to(root)
+    if relative not in cache:
+        text = _read_scan_text(root, path, budget)
+        location = _location(root, path, 1)
+        major = None
+        found = False
+        for line_number, line in enumerate(io.StringIO(text), start=1):
+            value = line.strip()
+            if not value or value.startswith("#"):
+                continue
+            if found:
+                major = None
+                break
+            location = _location(root, path, line_number, line.index(value) + 1)
+            major = _node_major(value)
+            found = True
+        cache[relative] = (location, major)
+    location, major = cache[relative]
+    return [_Declaration("version_files", location, major)]
+
+
 def _substitute_literal_args(value: str, arguments: Mapping[str, str]) -> str:
     if len(value) > _MAX_DOCKER_IMAGE_CHARS:
         raise ValueError(
@@ -787,10 +824,27 @@ def _image_java_major(image: str) -> tuple[bool, str | None]:
     return True, leading.group("major") if leading is not None else None
 
 
-def _scan_dockerfile(root: Path, path: Path, budget: ScanBudget) -> list[_Declaration]:
+def _image_node_major(image: str) -> tuple[bool, str | None]:
+    reference = image.split("@", 1)[0]
+    colon = reference.rfind(":")
+    if colon > reference.rfind("/"):
+        repository, tag = reference[:colon], reference[colon + 1 :]
+    else:
+        repository, tag = reference, ""
+    if repository not in _OFFICIAL_NODE_IMAGES:
+        return False, None
+    match = _NODE_IMAGE_TAG_RE.fullmatch(tag)
+    return True, match.group("major") if match else None
+
+
+def _scan_dockerfile(
+    root: Path, path: Path, budget: ScanBudget, *, runtime: str
+) -> list[_Declaration]:
     text = _read_scan_text(root, path, budget)
     arguments: dict[str, str] = {}
     declarations: list[_Declaration] = []
+    stages: set[str] = set()
+    image_major = _image_java_major if runtime == "java" else _image_node_major
     seen_from = False
     for line_number, line in enumerate(io.StringIO(text), start=1):
         content = line.rstrip("\r\n")
@@ -808,7 +862,12 @@ def _scan_dockerfile(root: Path, path: Path, budget: ScanBudget) -> list[_Declar
             if image_match is not None:
                 seen_from = True
                 image = _substitute_literal_args(image_match.group("image"), arguments)
-                known, major = _image_java_major(image)
+                known, major = image_major(image)
+                if runtime == "node":
+                    known = known and image.lower() not in stages
+                    stage = _DOCKER_STAGE_RE.match(content, image_match.end("image"))
+                    if stage is not None:
+                        stages.add(stage.group("name").lower())
                 if known:
                     _append_declaration(
                         declarations,
@@ -853,7 +912,7 @@ def _scan_compose(root: Path, path: Path, budget: ScanBudget) -> list[_Declarati
     return declarations
 
 
-def _safe_version_file(root: Path, value: str) -> Path | None:
+def _safe_version_file(root: Path, value: str, *, action: str) -> Path | None:
     normalized = value.replace("\\", "/").removeprefix("./")
     pure_path = PurePosixPath(normalized)
     if (
@@ -862,13 +921,13 @@ def _safe_version_file(root: Path, value: str) -> Path | None:
         or ".." in pure_path.parts
         or (len(normalized) >= 3 and normalized[1:3] == ":/")
     ):
-        raise ValueError("setup-java version file must stay inside the repository")
+        raise ValueError(f"{action} version file must stay inside the repository")
     candidate = root / Path(*pure_path.parts)
     if not candidate.exists() and not candidate.is_symlink():
         return None
     # Validate containment now, but preserve the lexical path so ``read_limited_text`` can reject
     # a symlink in any parent component instead of silently reading its resolved target.
-    contained_path(root, candidate, label="setup-java version file")
+    contained_path(root, candidate, label=f"{action} version file")
     return candidate
 
 
@@ -880,15 +939,27 @@ def _declaration_from_version_file(
     cache: dict[Path, tuple[Location, str | None]],
     budget: ScanBudget,
     diagnostics: SourceDiagnostics | None = None,
+    *,
+    runtime: str,
 ) -> _Declaration:
     value = node.value.strip()
     if not value or "${{" in value or "$" in value:
         return _Declaration("workflows", _node_location(root, workflow_path, node), None)
-    version_path = _safe_version_file(root, value)
+    version_path = _safe_version_file(root, value, action=f"setup-{runtime}")
     if version_path is None:
         return _Declaration("workflows", _node_location(root, workflow_path, node), None)
 
     relative = version_path.relative_to(root)
+    if runtime == "node":
+        if version_path.name not in _NODE_VERSION_FILES:
+            return _Declaration("workflows", _node_location(root, workflow_path, node), None)
+        result.scanned_files.add(relative)
+        if diagnostics is not None:
+            diagnostics.record_derived(relative)
+        if len(result.scanned_files) > MAX_SCAN_FILES:
+            raise ValueError(f"version file discovery exceeds {MAX_SCAN_FILES} files")
+        version = _scan_node_version_file(root, version_path, cache, budget)[0]
+        return _Declaration("workflows", version.location, version.major)
     cached = cache.get(relative)
     if cached is not None:
         location, major = cached
@@ -931,9 +1002,13 @@ def _scan_workflow(
     version_file_cache: dict[Path, tuple[Location, str | None]],
     budget: ScanBudget,
     diagnostics: SourceDiagnostics | None = None,
+    *,
+    runtime: str,
 ) -> list[_Declaration]:
     text = _read_scan_text(root, path, budget)
     declarations: list[_Declaration] = []
+    version_input = f"{runtime}-version"
+    parse_major = _major_from_literal if runtime == "java" else _node_major
     for document in _yaml_documents(text, path):
         mappings = _MappingResolver()
         jobs = mappings.value(document, "jobs")
@@ -946,34 +1021,27 @@ def _scan_workflow(
             for step in steps.value:
                 uses = mappings.value(step, "uses")
                 if not isinstance(uses, ScalarNode) or not uses.value.strip().lower().startswith(
-                    "actions/setup-java@"
+                    f"actions/setup-{runtime}@"
                 ):
                     continue
                 inputs = mappings.value(step, "with")
                 if not isinstance(inputs, MappingNode):
                     continue
-                java_version = mappings.value(inputs, "java-version")
-                if java_version is not None:
-                    if isinstance(java_version, ScalarNode):
-                        _append_declaration(
-                            declarations,
-                            _Declaration(
-                                "workflows",
-                                _node_location(root, path, java_version),
-                                _major_from_literal(java_version.value),
-                            ),
-                            path,
-                        )
-                    else:
-                        _append_declaration(
-                            declarations,
-                            _Declaration(
-                                "workflows", _node_location(root, path, java_version), None
-                            ),
-                            path,
-                        )
+                version = mappings.value(inputs, version_input)
+                if runtime == "node" and isinstance(version, ScalarNode) and not version.value:
+                    version = None
+                if version is not None:
+                    _append_declaration(
+                        declarations,
+                        _Declaration(
+                            "workflows",
+                            _node_location(root, path, version),
+                            parse_major(version.value) if isinstance(version, ScalarNode) else None,
+                        ),
+                        path,
+                    )
                     continue
-                version_file = mappings.value(inputs, "java-version-file")
+                version_file = mappings.value(inputs, f"{version_input}-file")
                 if isinstance(version_file, ScalarNode):
                     _append_declaration(
                         declarations,
@@ -985,6 +1053,7 @@ def _scan_workflow(
                             version_file_cache,
                             budget,
                             diagnostics,
+                            runtime=runtime,
                         ),
                         path,
                     )
@@ -1092,22 +1161,18 @@ def _matches_any(value: str, patterns: Sequence[str]) -> bool:
     )
 
 
-def _patterns(section: Mapping[str, Any], key: str) -> tuple[str, ...]:
-    value = section.get(key, VERSION_JAVA_DEFAULTS.get(key, []))
+def _patterns(section: Mapping[str, Any], runtime: str, key: str) -> tuple[str, ...]:
+    value = section.get(key, VERSION_DEFAULTS[runtime][key])
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        raise ValueError(f"versions.java.{key} must be a list of strings")
+        raise ValueError(f"versions.{runtime}.{key} must be a list of strings")
     if not all(isinstance(item, str) and item for item in value):
-        raise ValueError(f"versions.java.{key} must be a list of strings")
+        raise ValueError(f"versions.{runtime}.{key} must be a list of strings")
     return tuple(value)
 
 
-def _java_config(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    if "versions" not in config:
-        return None
-    versions = config["versions"]
-    if not isinstance(versions, Mapping) or not isinstance(versions.get("java"), Mapping):
-        raise ValueError("versions.java must be a mapping")
-    return versions["java"]
+def version_source_name(runtime: str, source: str) -> str:
+    """Keep existing Java diagnostic keys and distinguish Node.js source groups."""
+    return source if runtime == "java" else f"{runtime}_{source}"
 
 
 def _declaration_key(declaration: _Declaration) -> tuple[str, str, int, int, str]:
@@ -1174,45 +1239,40 @@ def _without_duplicate_workflow_version_files(
     ]
 
 
-def scan_version_contracts(
+def _scan_runtime_contract(
     root: Path,
-    config: Mapping[str, Any],
+    runtime: str,
+    section: Mapping[str, Any],
+    result: ScanResult,
+    budget: ScanBudget,
     *,
-    diagnostics: ScannerDiagnostics | None = None,
-) -> ScanResult:
-    """Scan an explicitly configured Java major-version contract below ``root``.
-
-    The optional ``versions.java`` mapping supplies ``expected`` and repository-relative
-    patterns for Gradle, Maven, ``.java-version``, Dockerfiles, Compose, GitHub Actions
-    workflows, and documentation. ``required`` names source groups that must contain at least one
-    declaration. Dynamic declarations are reported without retaining or displaying their values.
-    """
-
-    section = _java_config(config)
-    if section is None:
-        return ScanResult()
+    diagnostics: ScannerDiagnostics | None,
+) -> None:
+    runtime_label = _RUNTIME_LABELS[runtime]
     expected = section.get("expected")
-    if not isinstance(expected, str) or not _JAVA_MAJOR_RE.fullmatch(expected):
-        raise ValueError("versions.java.expected must be a canonical Java major from 1 to 999")
+    if not isinstance(expected, str) or not _MAJOR_RE.fullmatch(expected):
+        raise ValueError(
+            f"versions.{runtime}.expected must be a canonical {runtime_label} major from 1 to 999"
+        )
+    sources = tuple(key for key in VERSION_DEFAULTS[runtime] if key not in {"ignore", "required"})
+    ignored = _patterns(section, runtime, "ignore")
+    required = _patterns(section, runtime, "required")
+    if len(required) != len(set(required)) or any(item not in sources for item in required):
+        raise ValueError(f"versions.{runtime}.required contains an invalid source name")
 
-    root = Path(root).resolve(strict=True)
-    ignored = _patterns(section, "ignore")
-    required = _patterns(section, "required")
-    if len(required) != len(set(required)) or any(item not in _SOURCE_NAMES for item in required):
-        raise ValueError("versions.java.required contains an invalid source name")
-
-    result = ScanResult()
     declarations: list[_Declaration] = []
     version_file_cache: dict[Path, tuple[Location, str | None]] = {}
     first_candidate: dict[str, Path] = {}
-    budget = ScanBudget("version", "declarations", _VERSION_SCAN_LIMITS)
+    scan_version_file = _scan_java_version_file if runtime == "java" else _scan_node_version_file
     scanners = {
         "gradle": lambda path, source_diagnostics: _scan_gradle(root, path, budget),
         "maven": lambda path, source_diagnostics: _scan_maven(root, path, budget),
-        "version_files": lambda path, source_diagnostics: _scan_java_version_file(
+        "version_files": lambda path, source_diagnostics: scan_version_file(
             root, path, version_file_cache, budget
         ),
-        "dockerfiles": lambda path, source_diagnostics: _scan_dockerfile(root, path, budget),
+        "dockerfiles": lambda path, source_diagnostics: _scan_dockerfile(
+            root, path, budget, runtime=runtime
+        ),
         "compose": lambda path, source_diagnostics: _scan_compose(root, path, budget),
         "workflows": lambda path, source_diagnostics: _scan_workflow(
             root,
@@ -1221,13 +1281,16 @@ def scan_version_contracts(
             version_file_cache,
             budget,
             source_diagnostics,
+            runtime=runtime,
         ),
         "docs": lambda path, source_diagnostics: _scan_document(root, path, budget),
     }
-    for source in _SOURCE_NAMES:
-        patterns = _patterns(section, source)
+    for source in sources:
+        patterns = _patterns(section, runtime, source)
         source_diagnostics = (
-            diagnostics.source(source, patterns, required=source in required)
+            diagnostics.source(
+                version_source_name(runtime, source), patterns, required=source in required
+            )
             if diagnostics is not None
             else None
         )
@@ -1246,30 +1309,34 @@ def scan_version_contracts(
                 raise ValueError(
                     f"version declarations exceed {_MAX_DECLARATIONS_PER_FILE} in one file"
                 )
-            if len(declarations) + len(discovered) > _MAX_TOTAL_DECLARATIONS:
+            if budget.items + len(discovered) > _MAX_TOTAL_DECLARATIONS:
                 raise ValueError(
                     f"version declarations exceed {_MAX_TOTAL_DECLARATIONS} in one scan"
                 )
+            budget.items += len(discovered)
             declarations.extend(discovered)
 
     declarations = _deduplicate(declarations)
     present_sources = {declaration.source for declaration in declarations}
     reported_declarations = _without_duplicate_workflow_version_files(declarations)
     for (source, relative_path, observed), locations in _group_locations(reported_declarations):
-        label = _SOURCE_LABELS[source]
+        label = _SOURCE_LABELS.get(source, f"{runtime_label} version file")
         if observed == "dynamic":
             result.findings.append(
                 Finding(
                     code="VER002",
                     message=(
-                        f"Java version in {label} is dynamic and cannot be compared with "
-                        f"contract '{expected}'."
+                        f"{runtime_label} version in {label} is dynamic and cannot be "
+                        f"compared with contract '{expected}'."
                     ),
                     severity=Severity.WARNING,
                     location=locations[0],
-                    hint="Replace the dynamic value with a literal Java major where practical.",
+                    hint=(
+                        f"Replace the dynamic value with a literal {runtime_label} major "
+                        "where practical."
+                    ),
                     related=tuple(locations[1:]),
-                    baseline_key=f"java:dynamic:{source}:{relative_path}",
+                    baseline_key=f"{runtime}:dynamic:{source}:{relative_path}",
                 )
             )
         elif observed != expected:
@@ -1277,35 +1344,62 @@ def scan_version_contracts(
                 Finding(
                     code="VER001",
                     message=(
-                        f"Java version in {label} is '{observed}', but the contract expects "
-                        f"'{expected}'."
+                        f"{runtime_label} version in {label} is '{observed}', "
+                        f"but the contract expects '{expected}'."
                     ),
                     severity=Severity.ERROR,
                     location=locations[0],
-                    hint=f"Align this declaration with Java {expected}.",
+                    hint=f"Align this declaration with {runtime_label} {expected}.",
                     related=tuple(locations[1:]),
-                    baseline_key=f"java:mismatch:{source}:{relative_path}:{observed}",
+                    baseline_key=f"{runtime}:mismatch:{source}:{relative_path}:{observed}",
                 )
             )
 
     for source in sorted(set(required) - present_sources):
-        label = _SOURCE_LABELS[source]
+        label = _SOURCE_LABELS.get(source, f"{runtime_label} version file")
         result.findings.append(
             Finding(
                 code="VER003",
-                message=f"Required Java version source '{label}' has no declaration.",
+                message=f"Required {runtime_label} version source '{label}' has no declaration.",
                 severity=Severity.WARNING,
                 location=(
                     Location(first_candidate[source], 1, 1)
                     if source in first_candidate
                     else None
                 ),
-                hint=f"Add a literal Java {expected} declaration to the configured {label} files.",
-                baseline_key=f"java:required:{source}",
+                hint=(
+                    f"Add a literal {runtime_label} {expected} declaration "
+                    f"to the configured {label} files."
+                ),
+                baseline_key=f"{runtime}:required:{source}",
             )
         )
 
+def scan_version_contracts(
+    root: Path,
+    config: Mapping[str, Any],
+    *,
+    diagnostics: ScannerDiagnostics | None = None,
+) -> ScanResult:
+    """Compare configured Java and Node.js majors without evaluating dynamic values."""
+    result = ScanResult()
+    if "versions" not in config:
+        return result
+    versions = config["versions"]
+    if not isinstance(versions, Mapping):
+        raise ValueError("versions must be a mapping")
+    if not versions or versions.keys() - VERSION_DEFAULTS.keys():
+        raise ValueError("versions must configure at least one supported runtime")
+    root = Path(root).resolve(strict=True)
+    budget = ScanBudget("version", "declarations", _VERSION_SCAN_LIMITS)
+    for runtime in VERSION_DEFAULTS:
+        if runtime not in versions:
+            continue
+        section = versions[runtime]
+        if not isinstance(section, Mapping):
+            raise ValueError(f"versions.{runtime} must be a mapping")
+        _scan_runtime_contract(root, runtime, section, result, budget, diagnostics=diagnostics)
     return apply_rule_policy(result, config)
 
 
-__all__ = ["parse_java_version_file_major", "scan_version_contracts"]
+__all__ = ["parse_java_version_file_major", "scan_version_contracts", "version_source_name"]

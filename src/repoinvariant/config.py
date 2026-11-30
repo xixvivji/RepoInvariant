@@ -99,6 +99,15 @@ VERSION_JAVA_DEFAULTS: dict[str, Any] = {
     "required": [],
 }
 
+VERSION_NODE_DEFAULTS: dict[str, Any] = {
+    "version_files": ["**/.nvmrc", "**/.node-version"],
+    "dockerfiles": ["**/Dockerfile", "**/Dockerfile.*"],
+    "workflows": [".github/workflows/*.yml", ".github/workflows/*.yaml"],
+    "ignore": [],
+    "required": [],
+}
+VERSION_DEFAULTS = {"java": VERSION_JAVA_DEFAULTS, "node": VERSION_NODE_DEFAULTS}
+
 VERSION_RULE_DEFAULTS: dict[str, str] = {
     "VER001": "error",
     "VER002": "warning",
@@ -196,25 +205,8 @@ _FEATURE_KEYS = frozenset(
         "ignore",
     }
 )
-_VERSION_KEYS = frozenset({"java"})
-_JAVA_VERSION_KEYS = frozenset(
-    {
-        "expected",
-        "gradle",
-        "maven",
-        "version_files",
-        "dockerfiles",
-        "compose",
-        "workflows",
-        "docs",
-        "ignore",
-        "required",
-    }
-)
-_VERSION_SOURCES = frozenset(
-    {"gradle", "maven", "version_files", "dockerfiles", "compose", "workflows", "docs"}
-)
-_JAVA_MAJOR_RE = re.compile(r"^(?:[1-9][0-9]{0,2})$", re.ASCII)
+_VERSION_KEYS = frozenset(VERSION_DEFAULTS)
+_VERSION_MAJOR_RE = re.compile(r"^(?:[1-9][0-9]{0,2})$", re.ASCII)
 _PLUGIN_ID_RE = re.compile(
     r"^[a-z][a-z0-9]{0,31}(?:[._-][a-z0-9][a-z0-9]{0,31})*$",
     re.ASCII,
@@ -301,15 +293,16 @@ def apply_optional_defaults(config: dict[str, Any]) -> dict[str, Any]:
     versions = config.get("versions")
     if not isinstance(versions, Mapping):
         return config
-    java = versions.get("java")
-    if not isinstance(java, Mapping):
-        return config
-
     expanded_versions = dict(versions)
-    expanded_versions["java"] = _merge(VERSION_JAVA_DEFAULTS, java)
+    for runtime, defaults in VERSION_DEFAULTS.items():
+        section = versions.get(runtime)
+        if isinstance(section, Mapping):
+            expanded_versions[runtime] = _merge(defaults, section)
     config["versions"] = expanded_versions
     rules = config.get("rules")
-    if isinstance(rules, dict):
+    if isinstance(rules, dict) and any(
+        isinstance(versions.get(runtime), Mapping) for runtime in VERSION_DEFAULTS
+    ):
         for code, severity in VERSION_RULE_DEFAULTS.items():
             rules.setdefault(code, severity)
     return config
@@ -406,9 +399,12 @@ def _preflight_override_keys(config: Mapping[str, Any]) -> None:
     versions = config.get("versions")
     if isinstance(versions, Mapping):
         _reject_unknown_keys(versions, _VERSION_KEYS, "versions")
-        java = versions.get("java")
-        if isinstance(java, Mapping):
-            _reject_unknown_keys(java, _JAVA_VERSION_KEYS, "versions.java")
+        for runtime, defaults in VERSION_DEFAULTS.items():
+            section = versions.get(runtime)
+            if isinstance(section, Mapping):
+                _reject_unknown_keys(
+                    section, frozenset(defaults) | {"expected"}, f"versions.{runtime}"
+                )
     plugins = config.get("plugins")
     if isinstance(plugins, Mapping):
         for plugin_id, settings in plugins.items():
@@ -473,6 +469,42 @@ def _validate_relative_pattern(pattern: str, label: str) -> None:
         )
 
 
+def _validate_version_contracts(versions: Any) -> None:
+    if not isinstance(versions, Mapping):
+        raise ConfigError("'versions' must be a mapping")
+    _reject_unknown_keys(versions, _VERSION_KEYS, "versions")
+    if not versions:
+        raise ConfigError("'versions' must configure at least one of 'java' or 'node'")
+    for runtime, section in versions.items():
+        label = f"versions.{runtime}"
+        defaults = VERSION_DEFAULTS[runtime]
+        if not isinstance(section, Mapping):
+            raise ConfigError(f"'{label}' must be a mapping")
+        _reject_unknown_keys(section, frozenset(defaults) | {"expected"}, label)
+        expected = section.get("expected")
+        if not isinstance(expected, str) or not _VERSION_MAJOR_RE.fullmatch(expected):
+            raise ConfigError(
+                f"'{label}.expected' must be a quoted canonical major from '1' to '999'"
+            )
+
+        for key in sorted(defaults.keys() - {"required"}):
+            _string_list(section, key)
+            for pattern in section.get(key, []):
+                _validate_relative_pattern(pattern, f"{label}.{key}")
+
+        required = section.get("required", [])
+        if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
+            raise ConfigError(f"'{label}.required' must be a list of source names")
+        if len(required) != len(set(required)):
+            raise ConfigError(f"'{label}.required' must not contain duplicate source names")
+        unknown_sources = sorted(set(required) - (defaults.keys() - {"ignore", "required"}))
+        if unknown_sources:
+            raise ConfigError(
+                f"'{label}.required' contains unknown source(s): "
+                + ", ".join(map(repr, unknown_sources))
+            )
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     _reject_unknown_keys(config, _TOP_LEVEL_KEYS, "top-level")
     if type(config.get("version")) is not int or config.get("version") != 1:
@@ -505,45 +537,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
         raise ConfigError("'features.requirements_mode' must be 'definitions' or 'mentions'")
 
     if "versions" in config:
-        versions = config["versions"]
-        if not isinstance(versions, Mapping):
-            raise ConfigError("'versions' must be a mapping")
-        _reject_unknown_keys(versions, _VERSION_KEYS, "versions")
-        java = versions.get("java")
-        if not isinstance(java, Mapping):
-            raise ConfigError("'versions.java' must be a mapping")
-        _reject_unknown_keys(java, _JAVA_VERSION_KEYS, "versions.java")
-
-        expected = java.get("expected")
-        if not isinstance(expected, str) or not _JAVA_MAJOR_RE.fullmatch(expected):
-            raise ConfigError(
-                "'versions.java.expected' must be a quoted canonical major from '1' to '999'"
-        )
-        for key in (
-            "gradle",
-            "maven",
-            "version_files",
-            "dockerfiles",
-            "compose",
-            "workflows",
-            "docs",
-            "ignore",
-        ):
-            _string_list(java, key)
-            for pattern in java.get(key, []):
-                _validate_relative_pattern(pattern, f"versions.java.{key}")
-
-        required = java.get("required", [])
-        if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
-            raise ConfigError("'versions.java.required' must be a list of source names")
-        if len(required) != len(set(required)):
-            raise ConfigError("'versions.java.required' must not contain duplicate source names")
-        unknown_sources = sorted(set(required) - _VERSION_SOURCES)
-        if unknown_sources:
-            raise ConfigError(
-                "'versions.java.required' contains unknown source(s): "
-                + ", ".join(map(repr, unknown_sources))
-            )
+        _validate_version_contracts(config["versions"])
 
     if "plugins" in config:
         plugins = config["plugins"]

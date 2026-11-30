@@ -1,5 +1,5 @@
 name: RepoInvariant
-description: Catch environment, traceability, and Java version contract drift before merge.
+description: Catch environment, traceability, and runtime version drift before merge.
 author: xixvivji
 
 branding:
@@ -44,7 +44,7 @@ inputs:
     required: false
     default: "false"
   no-versions:
-    description: Set to true to skip Java version-contract checks.
+    description: Set to true to skip runtime version-contract checks.
     required: false
     default: "false"
 

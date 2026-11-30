@@ -21,7 +21,7 @@ def test_action_exposes_github_feedback_outputs() -> None:
         "default": "false",
     }
     assert metadata["inputs"]["no-versions"] == {
-        "description": "Set to true to skip Java version-contract checks.",
+        "description": "Set to true to skip runtime version-contract checks.",
         "required": False,
         "default": "false",
     }

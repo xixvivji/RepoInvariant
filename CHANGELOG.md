@@ -8,6 +8,8 @@ All notable changes will be documented in this file. The project follows Semanti
 
 - Preview or remove resolved adoption-baseline entries with `baseline prune` and `--write`,
   preserving active entries and keeping newly detected findings subject to the normal checks.
+- Opt-in Node.js major version contracts for dedicated version files, official Node.js Docker
+  images, and GitHub Actions. Required source coverage is visible in `doctor --strict`.
 
 ## [0.5.1] - 2026-08-03
 

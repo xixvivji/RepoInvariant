@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from repoinvariant import __version__
@@ -42,6 +44,37 @@ BASELINE_NAME = ".repoinvariant-baseline.json"
 
 def _print_error(error: object) -> None:
     print(f"repoinvariant: {safe_console_text(str(error))}", file=sys.stderr)
+
+
+def _add_baseline_scan_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("path", nargs="?", default=".", type=Path, help="repository root")
+    parser.add_argument("--config", type=Path, help=f"config path (default: {CONFIG_NAME})")
+    parser.add_argument("--no-env", action="store_true", help="skip environment contracts")
+    parser.add_argument("--no-features", action="store_true", help="skip feature traceability")
+    parser.add_argument("--no-versions", action="store_true", help="skip version contracts")
+    parser.add_argument(
+        "--plugin",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="include an installed repoinvariant.scanners.v1 plugin (repeatable)",
+    )
+
+
+def _baseline_prune_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="repoinvariant baseline prune",
+        description="Preview or remove resolved entries from an existing adoption baseline.",
+    )
+    _add_baseline_scan_arguments(parser)
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=Path(BASELINE_NAME),
+        help=f"baseline to prune (default: {BASELINE_NAME})",
+    )
+    parser.add_argument("--write", action="store_true", help="apply the previewed removals")
+    return parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,10 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     baseline = subcommands.add_parser(
         "baseline",
-        help="snapshot current findings for gradual adoption",
+        help="snapshot findings or preview resolved entries with 'baseline prune'",
+        epilog="Run 'repoinvariant baseline prune --help' for baseline maintenance.",
     )
-    baseline.add_argument("path", nargs="?", default=".", type=Path, help="repository root")
-    baseline.add_argument("--config", type=Path, help=f"config path (default: {CONFIG_NAME})")
+    _add_baseline_scan_arguments(baseline)
     baseline.add_argument(
         "--output",
         type=Path,
@@ -98,16 +131,6 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"baseline output path (default: {BASELINE_NAME})",
     )
     baseline.add_argument("--force", action="store_true", help="replace an existing baseline")
-    baseline.add_argument("--no-env", action="store_true", help="skip environment contracts")
-    baseline.add_argument("--no-features", action="store_true", help="skip feature traceability")
-    baseline.add_argument("--no-versions", action="store_true", help="skip version contracts")
-    baseline.add_argument(
-        "--plugin",
-        action="append",
-        default=[],
-        metavar="ID",
-        help="include an installed repoinvariant.scanners.v1 plugin (repeatable)",
-    )
 
     doctor = subcommands.add_parser(
         "doctor",
@@ -251,8 +274,8 @@ def _check(args: argparse.Namespace) -> int:
                 )
                 if application.stale_count:
                     print(
-                        "Review resolved findings, then regenerate the baseline "
-                        "to remove stale entries.",
+                        "Run 'repoinvariant baseline prune' with the same scan options "
+                        "to review resolved entries.",
                         file=sys.stderr,
                     )
     except (BaselineError, ConfigError, OSError, UnicodeError, ValueError) as exc:
@@ -339,6 +362,56 @@ def _baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _baseline_prune(args: argparse.Namespace) -> int:
+    try:
+        root = _resolve_root(args.path)
+        if _same_path(root, args.baseline, args.config or Path(CONFIG_NAME)):
+            raise ValueError("baseline file and configuration file must be different paths")
+        baseline = load_baseline(root, args.baseline)
+        config = load_config(root, args.config)
+        plugins = load_plugins(args.plugin, config, repository_root=root)
+        result = _scan(
+            root,
+            config,
+            no_env=args.no_env,
+            no_features=args.no_features,
+            no_versions=args.no_versions,
+            plugins=plugins,
+        )
+        application = apply_baseline(
+            result,
+            baseline,
+            config,
+            no_env=args.no_env,
+            no_features=args.no_features,
+            no_versions=args.no_versions,
+            plugin_scope=plugin_scope_payload(plugins),
+        )
+        if not application.stale_count:
+            print("No stale baseline entries.")
+            return 0
+
+        if args.write:
+            if load_baseline(root, args.baseline) != baseline:
+                raise BaselineError("baseline changed during the scan; rerun baseline prune")
+            updated = replace(baseline, findings=application.retained_findings)
+            atomic_write_text(root, args.baseline, render_baseline(updated), label="baseline file")
+    except (ConfigError, OSError, UnicodeError, ValueError) as exc:
+        _print_error(exc)
+        return 2
+
+    action = "Removed" if args.write else "Would remove"
+    entries = "entry" if application.stale_count == 1 else "entries"
+    print(f"{action} {application.stale_count} stale baseline {entries}.")
+    retained = set(application.retained_findings)
+    counts = Counter(
+        (entry.code, entry.severity.value) for entry in baseline.findings if entry not in retained
+    )
+    for (code, severity), count in sorted(counts.items()):
+        print(f"  {code} ({severity}): {count}")
+    return 0
+
+
 def _doctor(args: argparse.Namespace) -> int:
     try:
         root = _resolve_root(args.path)
@@ -401,7 +474,10 @@ def _init(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:2] == ["baseline", "prune"]:
+        return _baseline_prune(_baseline_prune_parser().parse_args(arguments[2:]))
+    args = build_parser().parse_args(arguments)
     if args.command == "check":
         return _check(args)
     if args.command == "baseline":

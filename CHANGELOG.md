@@ -4,6 +4,11 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ## [Unreleased]
 
+### Added
+
+- Preview or remove resolved adoption-baseline entries with `baseline prune` and `--write`,
+  preserving active entries and keeping newly detected findings subject to the normal checks.
+
 ## [0.5.1] - 2026-08-03
 
 ### Changed

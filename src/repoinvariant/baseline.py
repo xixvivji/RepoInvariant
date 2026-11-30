@@ -74,6 +74,7 @@ class BaselineApplication:
     result: ScanResult
     suppressed_count: int
     stale_count: int
+    retained_findings: tuple[BaselineFinding, ...] = ()
 
 
 class _DuplicateKeyError(ValueError):
@@ -505,6 +506,9 @@ def apply_baseline(
         result=filtered,
         suppressed_count=suppressed_count,
         stale_count=len(accepted.keys() - matched),
+        retained_findings=tuple(
+            entry for entry in baseline.findings if entry.fingerprint in matched
+        ),
     )
 
 

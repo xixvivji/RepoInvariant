@@ -293,6 +293,21 @@ protect changes with `CODEOWNERS` or separate approval. Never regenerate it blin
 untrusted pull-request branch. The file stores versioned hashes plus finding codes and severities;
 it does not store variable names, requirement identifiers, messages, or source paths.
 
+Use `baseline prune` to preview resolved entries by rule code and severity. Apply those removals
+with `--write` and review the resulting diff. Pruning preserves the scan scope and the original
+entries that still match, and newly detected findings remain subject to the normal checks.
+
+```bash
+repoinvariant baseline prune .
+repoinvariant baseline prune . --write
+git diff -- .repoinvariant-baseline.json
+```
+
+Pass `--baseline FILE` for a custom file and reuse the baseline's original configuration, scanner
+switches, and plugin selections. The command returns `0` for a successful preview or update
+(including when nothing needs removal), or `2` for invalid input or a scan error. To generate a
+baseline for a repository directory named `prune`, pass `./prune` as the path.
+
 Before using `baseline --force`, run a baseline-free `check`, review every current finding, and
 inspect the baseline diff. Regeneration accepts all findings visible in that scan, including newly
 introduced ones.

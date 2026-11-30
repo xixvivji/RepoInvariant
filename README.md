@@ -15,7 +15,8 @@ across your repository still agree. It focuses on three expensive, repeatable fa
   GitHub Actions, and Spring configuration;
 - requirement IDs disappearing between Markdown, OpenAPI `x-feature-id`, and tests;
 - a declared Java major drifting between Gradle/Maven build settings, `.java-version`, container
-  images, CI, and structured documentation.
+  images, CI, and structured documentation;
+- a declared Node.js major drifting between version files, Dockerfiles, and GitHub Actions.
 
 It reports exact evidence instead of guessing intent. No API key, LLM, or source upload is
 required.
@@ -68,7 +69,7 @@ fork safety, and baseline protection, follow the
 | `strict` | `false` | Run `doctor --strict` before the contract check. |
 | `no-env` | `false` | Skip environment-contract checks. |
 | `no-features` | `false` | Skip feature-traceability checks. |
-| `no-versions` | `false` | Skip configured Java version-contract checks. |
+| `no-versions` | `false` | Skip configured Java and Node.js version-contract checks. |
 
 Prefer rule-level severity configuration when only one check needs a temporary downgrade.
 
@@ -127,7 +128,7 @@ make it pass.
 The versioned
 [JSON Schema](https://github.com/xixvivji/RepoInvariant/blob/main/schemas/repoinvariant-config-v1.schema.json)
 provides IDE completion and catches unknown keys, invalid severities, unsafe path patterns, and
-malformed Java contract settings before a scan. `repoinvariant init` creates
+malformed runtime contract settings before a scan. `repoinvariant init` creates
 `.repoinvariant.yml` with the YAML Language Server modeline already attached:
 
 ```yaml
@@ -153,7 +154,7 @@ features:
   requirements_mode: definitions
   ignore: []
 
-# Optional: omit this section when the repository has no single Java target.
+# Optional: configure the runtime contracts relevant to the repository.
 versions:
   java:
     expected: "21"
@@ -185,8 +186,8 @@ rules:
 ```
 
 Keep that comment when renaming a custom `--config` file. The Schema describes the user-authored
-configuration before defaults are merged; all sections are optional except that an enabled
-`versions` section requires `java.expected`. A configured list replaces its built-in list instead
+configuration before defaults are merged. If `versions` is present, configure at least one
+runtime and provide its `expected` major. A configured list replaces its built-in list instead
 of appending to it, so include every path pattern that must remain in scope.
 
 Schema validation complements the CLI. Duplicate YAML keys, unsupported YAML merge keys (`<<`),
@@ -212,6 +213,22 @@ compatibility declarations, Maven compiler properties/configuration, `.java-vers
 Docker and Compose image tags, `actions/setup-java`, and structured Markdown declarations. Dynamic
 expressions are reported without printing their contents. Add a source name to `required` only when
 that artifact class must declare the version.
+
+`versions.node.expected` opts in to a Node.js major contract. Java and Node.js can be configured
+together or independently. For example, this contract requires a dedicated frontend version file
+and Docker declaration, and also checks any recognized `actions/setup-node` declarations:
+
+```yaml
+versions:
+  node:
+    expected: "22"
+    version_files: [frontend/.nvmrc, frontend/.node-version]
+    dockerfiles: [frontend/Dockerfile]
+    required: [version_files, dockerfiles]
+```
+
+See the [Node.js rule reference](docs/rules/node-version.md) for accepted selectors. Enabling the
+Node.js contract changes the baseline scan scope. Review all findings before adopting a new baseline.
 
 Each finding code can be set to `error`, `warning`, or `off`. This makes staged adoption explicit:
 start a noisy rule as a warning, reduce the accepted backlog, then promote it to an error. Quote
@@ -249,7 +266,7 @@ values.
 
 Without `--strict`, a completed diagnosis returns exit code `0`, including when a source range is
 empty, a rule is `off`, or a scanner is disabled. `--strict` returns exit code `1` when an effective
-scanner scans no files or a required Java source group contains no recognized declaration. Invalid
+scanner scans no files or a required runtime source group contains no recognized declaration. Invalid
 configuration or baseline data and unsafe scanner input return exit code `2`. `check` remains the
 contract-finding merge gate; strict doctor validates that the intended gate actually has coverage.
 
@@ -335,9 +352,9 @@ the command or configuration was invalid. Add `--fail-on warning` for a stricter
 | [`TRACE002`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace002) | A specification ID has no requirement | error |
 | [`TRACE003`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace003) | A specification ID has no test reference | error |
 | [`TRACE004`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace004) | A requirement appears to be defined more than once | warning |
-| [`VER001`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver001) | A recognized static Java declaration differs from `versions.java.expected` | error |
-| [`VER002`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver002) | A recognized Java declaration cannot resolve to one comparable literal major | warning |
-| [`VER003`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver003) | A required source group has no recognized Java declaration | warning |
+| `VER001` | A recognized Java or Node.js major differs from the configured major | error |
+| `VER002` | A recognized runtime declaration cannot resolve to one comparable literal major | warning |
+| `VER003` | A required runtime source group has no recognized declaration | warning |
 
 See the
 [complete rule index](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/README.md)
@@ -371,8 +388,8 @@ Parser compatibility is exercised offline against both independently authored st
 and licensed byte-for-byte syntax snapshots. The built-in scanners consume the Spring properties,
 Kubernetes manifest, and Maven compiler-properties snapshots. Node ESM/package metadata and Python
 project metadata are provenance fixtures that explicitly assert the current unsupported
-`init --detect` boundary; their presence does not claim Node or Python scanner support. Every copied
-file or range is tied to an immutable upstream commit and blob, records its length and SHA-256, and
+`init --detect` boundary for package metadata. Every copied file or range is tied to an immutable
+upstream commit and blob, records its length and SHA-256, and
 carries the applicable attribution or license. CI never fetches upstream content. See
 [`tests/fixtures/compatibility/THIRD_PARTY_NOTICES.md`](tests/fixtures/compatibility/THIRD_PARTY_NOTICES.md)
 for exact provenance and the compatibility boundary.
@@ -395,6 +412,7 @@ data. See the complete
 - [x] Text, JSON, Markdown, and SARIF reports
 - [x] Composite GitHub Action
 - [x] Java version contracts across Gradle, Maven, `.java-version`, Docker, CI, and documentation
+- [x] Node.js version contracts across version files, Dockerfiles, and GitHub Actions
 - [x] Experimental reusable parser plugin API
 - [x] PyPI trusted publishing and provenance-attested release automation
 - [x] Licensed upstream-syntax compatibility snapshots from external projects

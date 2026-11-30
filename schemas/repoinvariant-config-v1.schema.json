@@ -222,15 +222,61 @@
       }
     },
     "versions": {
-      "description": "Opt-in cross-artifact version contracts. If versions is present, a Java contract must be configured.",
+      "description": "Opt-in cross-artifact version contracts for Java, Node.js, or both.",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "java"
-      ],
+      "minProperties": 1,
       "properties": {
         "java": {
           "$ref": "#/$defs/javaVersion"
+        },
+        "node": {
+          "$ref": "#/$defs/nodeVersion"
+        }
+      }
+    },
+    "nodeVersion": {
+      "description": "Canonical Node.js major and the artifact classes compared against it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected"],
+      "properties": {
+        "expected": {
+          "description": "Quoted canonical Node.js major from 1 through 999.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,2}$",
+          "examples": ["22", "24"]
+        },
+        "version_files": {
+          "description": "Dedicated Node.js version files, typically .nvmrc and .node-version.",
+          "$ref": "#/$defs/pathPatternList",
+          "default": ["**/.nvmrc", "**/.node-version"]
+        },
+        "dockerfiles": {
+          "description": "Dockerfiles with official Docker Hub Node.js base images.",
+          "$ref": "#/$defs/pathPatternList",
+          "default": ["**/Dockerfile", "**/Dockerfile.*"]
+        },
+        "workflows": {
+          "description": "GitHub Actions workflows using actions/setup-node.",
+          "$ref": "#/$defs/pathPatternList",
+          "default": [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+        },
+        "ignore": {
+          "description": "Repository-relative Node.js sources excluded after discovery.",
+          "$ref": "#/$defs/pathPatternList",
+          "default": []
+        },
+        "required": {
+          "description": "Artifact classes that must contain at least one recognized Node.js declaration.",
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 3,
+          "default": [],
+          "items": {
+            "type": "string",
+            "enum": ["version_files", "dockerfiles", "workflows"]
+          }
         }
       }
     },
@@ -440,15 +486,15 @@
           "default": "warning"
         },
         "VER001": {
-          "description": "Defaults to error when versions.java is enabled.",
+          "description": "Defaults to error when a runtime version contract is enabled.",
           "$ref": "#/$defs/severity"
         },
         "VER002": {
-          "description": "Defaults to warning when versions.java is enabled.",
+          "description": "Defaults to warning when a runtime version contract is enabled.",
           "$ref": "#/$defs/severity"
         },
         "VER003": {
-          "description": "Defaults to warning when versions.java is enabled.",
+          "description": "Defaults to warning when a runtime version contract is enabled.",
           "$ref": "#/$defs/severity"
         }
       }

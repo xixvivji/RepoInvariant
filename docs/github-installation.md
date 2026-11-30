@@ -19,7 +19,8 @@ off a rule family when no supported artifacts for that scanner were found. Revie
 only after the repository has one canonical Java major.
 
 `doctor --strict` exits nonzero when an effective scanner scans no files or a source named in
-`versions.java.required` is empty, unmatched, or entirely ignored. Scanner families whose rules are
+`versions.java.required` or `versions.node.required` is empty, unmatched, or entirely ignored.
+Scanner families whose rules are
 all `off`, scanners disabled with `--no-*`, and optional unconfigured scanners do not fail strict
 diagnosis.
 
@@ -88,7 +89,7 @@ jobs:
 `strict: "true"` runs `doctor --strict` before `check` on every workflow invocation. The diagnosis
 receives the same `path`, `config`, `baseline`, and `no-*` scanner selections as the contract check,
 so deleting, renaming, or ignoring every target of an effective scanner cannot turn the required
-check falsely green. An empty effective scanner or an unsatisfied required Java source returns exit
+check falsely green. An empty effective scanner or an unsatisfied required runtime source returns exit
 code `1`; invalid or unsafe configuration, baseline, or scanner input returns exit code `2`. In
 either case the contract check does not run and the workflow job fails.
 

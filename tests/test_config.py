@@ -166,8 +166,8 @@ def test_java_version_contract_is_opt_in_and_merges_only_its_defaults(tmp_path: 
     [
         ("versions: null", "versions.*mapping"),
         ("versions: []", "versions.*mapping"),
-        ("versions: {}", "versions.java.*mapping"),
-        ("versions:\n  node:\n    expected: '22'", "unknown versions key"),
+        ("versions: {}", "at least one"),
+        ("versions:\n  python:\n    expected: '3'", "unknown versions key"),
         ("versions:\n  java:\n    expected: 21", "quoted canonical major"),
         ("versions:\n  java:\n    expected: '21.0.2'", "quoted canonical major"),
         ("versions:\n  java:\n    expected: '021'", "quoted canonical major"),

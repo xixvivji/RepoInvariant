@@ -12,6 +12,7 @@ from repoinvariant.config import (
     DEFAULT_CONFIG,
     DEFAULT_CONFIG_TEXT,
     VERSION_JAVA_DEFAULTS,
+    VERSION_NODE_DEFAULTS,
     VERSION_RULE_DEFAULTS,
     ConfigError,
     load_config,
@@ -49,11 +50,13 @@ def test_schema_keys_and_default_annotations_track_the_runtime_contract() -> Non
     env = SCHEMA["$defs"]["environment"]["properties"]
     features = SCHEMA["$defs"]["features"]["properties"]
     java = SCHEMA["$defs"]["javaVersion"]["properties"]
+    node = SCHEMA["$defs"]["nodeVersion"]["properties"]
     rules = SCHEMA["$defs"]["rules"]["properties"]
 
     assert set(env) == set(DEFAULT_CONFIG["env"])
     assert set(features) == set(DEFAULT_CONFIG["features"])
     assert set(java) == {*VERSION_JAVA_DEFAULTS, "expected"}
+    assert set(node) == {*VERSION_NODE_DEFAULTS, "expected"}
     assert set(rules) == {*DEFAULT_CONFIG["rules"], *VERSION_RULE_DEFAULTS}
 
     for key, value in DEFAULT_CONFIG["env"].items():
@@ -62,6 +65,8 @@ def test_schema_keys_and_default_annotations_track_the_runtime_contract() -> Non
         assert features[key]["default"] == value
     for key, value in VERSION_JAVA_DEFAULTS.items():
         assert java[key]["default"] == value
+    for key, value in VERSION_NODE_DEFAULTS.items():
+        assert node[key]["default"] == value
     for key, value in DEFAULT_CONFIG["rules"].items():
         assert rules[key]["default"] == value
     for key in VERSION_RULE_DEFAULTS:
@@ -76,6 +81,8 @@ def test_schema_keys_and_default_annotations_track_the_runtime_contract() -> Non
         {"env": {"contracts": [], "ignore": ["X" * 600]}},
         {"features": {"requirements": [], "id_pattern": " "}},
         {"versions": {"java": {"expected": "1"}}},
+        {"versions": {"node": {"expected": "22", "required": ["version_files", "dockerfiles"]}}},
+        {"versions": {"java": {"expected": "17"}, "node": {"expected": "22"}}},
         {
             "versions": {
                 "java": {
@@ -134,7 +141,12 @@ def test_schema_accepts_every_supported_partial_configuration(
         pytest.param({"features": {"openapi_extension": "bad value"}}, id="unsafe-extension"),
         pytest.param({"features": {"requirements_mode": "all"}}, id="unknown-mode"),
         pytest.param({"versions": None}, id="null-versions"),
-        pytest.param({"versions": {}}, id="missing-java"),
+        pytest.param({"versions": {}}, id="missing-runtime"),
+        pytest.param({"versions": {"node": {"expected": 22}}}, id="unquoted-node-major"),
+        pytest.param(
+            {"versions": {"node": {"expected": "22", "required": ["gradle"]}}},
+            id="java-source-in-node",
+        ),
         pytest.param({"versions": {"java": {}}}, id="missing-expected"),
         pytest.param(
             {"versions": {"java": {"expected": 21}}}, id="unquoted-java-major"

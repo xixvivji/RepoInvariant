@@ -198,7 +198,7 @@ def compute_scope_digest(
         if not disabled
     ]
     versions = effective.get("versions")
-    if isinstance(versions, Mapping) and "java" in versions and not no_versions:
+    if isinstance(versions, Mapping) and versions and not no_versions:
         enabled_scanners.append("versions")
     if normalized_plugins:
         enabled_scanners.append("plugins")

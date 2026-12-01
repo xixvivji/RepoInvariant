@@ -4,6 +4,8 @@ All notable changes will be documented in this file. The project follows Semanti
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
 ### Added
 
 - Preview or remove resolved adoption-baseline entries with `baseline prune` and `--write`,
@@ -12,6 +14,15 @@ All notable changes will be documented in this file. The project follows Semanti
   images, and GitHub Actions. Required source coverage is visible in `doctor --strict`.
 - Opt-in stale-baseline failures in the CLI and GitHub Action, with baseline counts and policy
   status in JSON and workflow summaries.
+
+### Changed
+
+- Pinned the documented Action to an immutable `v0.6.0` release source commit.
+
+### Security
+
+- Updated development and build validation dependencies to `cryptography 50.0.0`,
+  `certifi 2026.10.19`, and `urllib3 2.8.0`.
 
 ## [0.5.1] - 2026-08-03
 

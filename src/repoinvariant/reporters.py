@@ -77,6 +77,8 @@ def render_text(
             lines.append(f"  hint: {_display(finding.hint)}")
     summary = _summary(result)
     status = "FAIL" if result.blocks(fail_on) else "PASS"
+    if result.baseline is not None and result.baseline.blocks:
+        lines.append("Baseline maintenance required. Prune resolved baseline entries.")
     lines.append(
         f"{status}: {summary['files']} files, {summary['errors']} errors, "
         f"{summary['warnings']} warnings"
@@ -97,7 +99,7 @@ def render_json(
     result: ScanResult, root: Path, fail_on: Severity = Severity.ERROR
 ) -> str:
     blocking = result.blocks(fail_on)
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "tool": {"name": "RepoInvariant", "version": __version__},
         "ok": not blocking,
@@ -106,6 +108,13 @@ def render_json(
         "summary": _summary(result),
         "findings": [_finding_payload(item, root) for item in result.sorted_findings()],
     }
+    if result.baseline is not None:
+        payload["baseline"] = {
+            "suppressed_count": result.baseline.suppressed_count,
+            "stale_count": result.baseline.stale_count,
+            "fail_on_stale": result.baseline.fail_on_stale,
+            "blocking": result.baseline.blocks,
+        }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
@@ -140,6 +149,14 @@ def render_markdown(
         f"{summary['warnings']} warnings.",
         "",
     ]
+    if result.baseline is not None:
+        lines.extend([
+            f"Baseline — {result.baseline.suppressed_count} suppressed, "
+            f"{result.baseline.stale_count} stale.",
+            "",
+        ])
+        if result.baseline.blocks:
+            lines.extend(["**Baseline maintenance required.** Prune resolved entries.", ""])
     if result.findings:
         lines.extend(["| Severity | Code | Location | Message |", "|---|---|---|---|"])
         for item in result.sorted_findings():

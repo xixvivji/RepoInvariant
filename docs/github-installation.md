@@ -175,7 +175,10 @@ Baseline review checklist:
 - Require CODEOWNER approval for the config, baseline, and workflow paths.
 - Run `repoinvariant doctor --strict --baseline .repoinvariant-baseline.json` and reject a scope
   mismatch.
-- Regenerate after resolved findings so stale entries do not accumulate.
+- Run `repoinvariant baseline prune` with the same scan options to review resolved entries.
+- Set `fail-on-stale-baseline: "true"` alongside the Action's `baseline` input to require
+  reviewed removals in the same pull request as the fix. The workflow reports a failure and
+  leaves the baseline file intact for review.
 
 ## Troubleshooting
 

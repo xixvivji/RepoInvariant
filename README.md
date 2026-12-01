@@ -15,14 +15,15 @@ across your repository still agree. It focuses on three expensive, repeatable fa
   GitHub Actions, and Spring configuration;
 - requirement IDs disappearing between Markdown, OpenAPI `x-feature-id`, and tests;
 - a declared Java major drifting between Gradle/Maven build settings, `.java-version`, container
-  images, CI, and structured documentation.
+  images, CI, and structured documentation;
+- a declared Node.js major drifting between version files, Dockerfiles, and GitHub Actions.
 
 It reports exact evidence instead of guessing intent. No API key, LLM, or source upload is
 required.
 
 ## Status
 
-RepoInvariant `v0.5.1` is a public alpha. The configuration and finding codes may change
+RepoInvariant `v0.6.0` is a public alpha. The configuration and finding codes may change
 before `v1.0.0`. Pin an exact commit SHA when using the GitHub Action.
 
 ## GitHub Action
@@ -49,7 +50,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check repository contracts
-        uses: xixvivji/RepoInvariant@13d76e9e43a308f9adc592376112df27a35ef90d # v0.5.1
+        uses: xixvivji/RepoInvariant@40be0a205bbdd04fd74736a6e5d0f16a5eb2be57 # v0.6.0
 ```
 
 The action installs only the source bundled with the pinned action revision. It does not transmit
@@ -64,11 +65,12 @@ fork safety, and baseline protection, follow the
 | `format` | `text` | `text`, `json`, `markdown`, or `sarif`. |
 | `output` | empty | Optional repository-relative report path. |
 | `baseline` | empty | Optional repository-relative adoption baseline. |
+| `fail-on-stale-baseline` | `false` | Fail when the selected baseline contains resolved entries. |
 | `fail-on` | `error` | Blocking threshold: `error` or `warning`. |
 | `strict` | `false` | Run `doctor --strict` before the contract check. |
 | `no-env` | `false` | Skip environment-contract checks. |
 | `no-features` | `false` | Skip feature-traceability checks. |
-| `no-versions` | `false` | Skip configured Java version-contract checks. |
+| `no-versions` | `false` | Skip configured Java and Node.js version-contract checks. |
 
 Prefer rule-level severity configuration when only one check needs a temporary downgrade.
 
@@ -127,7 +129,7 @@ make it pass.
 The versioned
 [JSON Schema](https://github.com/xixvivji/RepoInvariant/blob/main/schemas/repoinvariant-config-v1.schema.json)
 provides IDE completion and catches unknown keys, invalid severities, unsafe path patterns, and
-malformed Java contract settings before a scan. `repoinvariant init` creates
+malformed runtime contract settings before a scan. `repoinvariant init` creates
 `.repoinvariant.yml` with the YAML Language Server modeline already attached:
 
 ```yaml
@@ -153,7 +155,7 @@ features:
   requirements_mode: definitions
   ignore: []
 
-# Optional: omit this section when the repository has no single Java target.
+# Optional: configure the runtime contracts relevant to the repository.
 versions:
   java:
     expected: "21"
@@ -185,8 +187,8 @@ rules:
 ```
 
 Keep that comment when renaming a custom `--config` file. The Schema describes the user-authored
-configuration before defaults are merged; all sections are optional except that an enabled
-`versions` section requires `java.expected`. A configured list replaces its built-in list instead
+configuration before defaults are merged. If `versions` is present, configure at least one
+runtime and provide its `expected` major. A configured list replaces its built-in list instead
 of appending to it, so include every path pattern that must remain in scope.
 
 Schema validation complements the CLI. Duplicate YAML keys, unsupported YAML merge keys (`<<`),
@@ -212,6 +214,22 @@ compatibility declarations, Maven compiler properties/configuration, `.java-vers
 Docker and Compose image tags, `actions/setup-java`, and structured Markdown declarations. Dynamic
 expressions are reported without printing their contents. Add a source name to `required` only when
 that artifact class must declare the version.
+
+`versions.node.expected` opts in to a Node.js major contract. Java and Node.js can be configured
+together or independently. For example, this contract requires a dedicated frontend version file
+and Docker declaration, and also checks any recognized `actions/setup-node` declarations:
+
+```yaml
+versions:
+  node:
+    expected: "22"
+    version_files: [frontend/.nvmrc, frontend/.node-version]
+    dockerfiles: [frontend/Dockerfile]
+    required: [version_files, dockerfiles]
+```
+
+See the [Node.js rule reference](docs/rules/node-version.md) for accepted selectors. Enabling the
+Node.js contract changes the baseline scan scope. Review all findings before adopting a new baseline.
 
 Each finding code can be set to `error`, `warning`, or `off`. This makes staged adoption explicit:
 start a noisy rule as a warning, reduce the accepted backlog, then promote it to an error. Quote
@@ -249,7 +267,7 @@ values.
 
 Without `--strict`, a completed diagnosis returns exit code `0`, including when a source range is
 empty, a rule is `off`, or a scanner is disabled. `--strict` returns exit code `1` when an effective
-scanner scans no files or a required Java source group contains no recognized declaration. Invalid
+scanner scans no files or a required runtime source group contains no recognized declaration. Invalid
 configuration or baseline data and unsafe scanner input return exit code `2`. `check` remains the
 contract-finding merge gate; strict doctor validates that the intended gate actually has coverage.
 
@@ -274,7 +292,7 @@ repoinvariant check . --baseline .repoinvariant-baseline.json
 records blocking findings. A check using that baseline suppresses matching rule/entity/severity
 identities from reports, GitHub annotations, and the exit decision; new identities still behave
 normally. Messages and source locations are evidence, not identity, so moving the same violation
-does not make it new. Resolved entries become non-blocking `stale` entries. Remove them promptly:
+does not make it new. Resolved entries become `stale` entries. Remove them promptly:
 if an identical violation returns while its stale entry remains, it is still accepted.
 
 The baseline is bound to the effective configuration and enabled scanner set. Use the same
@@ -293,6 +311,39 @@ protect changes with `CODEOWNERS` or separate approval. Never regenerate it blin
 untrusted pull-request branch. The file stores versioned hashes plus finding codes and severities;
 it does not store variable names, requirement identifiers, messages, or source paths.
 
+Use `baseline prune` to preview resolved entries by rule code and severity. Apply those removals
+with `--write` and review the resulting diff. Pruning preserves the scan scope and the original
+entries that still match, and newly detected findings remain subject to the normal checks.
+
+```bash
+repoinvariant baseline prune .
+repoinvariant baseline prune . --write
+git diff -- .repoinvariant-baseline.json
+```
+
+Pass `--baseline FILE` for a custom file and reuse the baseline's original configuration, scanner
+switches, and plugin selections. The command returns `0` for a successful preview or update
+(including when nothing needs removal), or `2` for invalid input or a scan error. To generate a
+baseline for a repository directory named `prune`, pass `./prune` as the path.
+
+Once your team wants fixes and baseline cleanup to land together, enable the maintenance gate:
+
+```bash
+repoinvariant check . --baseline .repoinvariant-baseline.json --fail-on-stale-baseline
+```
+
+```yaml
+with:
+  baseline: .repoinvariant-baseline.json
+  fail-on-stale-baseline: "true"
+```
+
+The gate returns exit code `1` when any resolved entry remains. Run `baseline prune` with the same
+scan options and review the removals. JSON reports for a selected baseline include a `baseline`
+object with `suppressed_count`, `stale_count`, `fail_on_stale`, and `blocking`. SARIF results and
+the Action's `errors` and `warnings` outputs count findings, while the `status` output includes the
+baseline policy. A selected baseline is required when the gate is enabled.
+
 Before using `baseline --force`, run a baseline-free `check`, review every current finding, and
 inspect the baseline diff. Regeneration accepts all findings visible in that scan, including newly
 introduced ones.
@@ -306,8 +357,9 @@ repoinvariant check . --format markdown --output repoinvariant-report.md
 repoinvariant check . --format sarif --output repoinvariant-report.sarif
 ```
 
-Exit code `0` means no blocking drift, `1` means a configured contract failed, and `2` means
-the command or configuration was invalid. Add `--fail-on warning` for a stricter merge gate.
+Exit code `0` means the check passed, `1` means a contract or baseline policy blocked it, and
+`2` means the command or configuration was invalid. Add `--fail-on warning` for a stricter
+finding threshold.
 
 ## Finding codes
 
@@ -320,9 +372,9 @@ the command or configuration was invalid. Add `--fail-on warning` for a stricter
 | [`TRACE002`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace002) | A specification ID has no requirement | error |
 | [`TRACE003`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace003) | A specification ID has no test reference | error |
 | [`TRACE004`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/feature-traceability.md#trace004) | A requirement appears to be defined more than once | warning |
-| [`VER001`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver001) | A recognized static Java declaration differs from `versions.java.expected` | error |
-| [`VER002`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver002) | A recognized Java declaration cannot resolve to one comparable literal major | warning |
-| [`VER003`](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/java-version.md#ver003) | A required source group has no recognized Java declaration | warning |
+| `VER001` | A recognized Java or Node.js major differs from the configured major | error |
+| `VER002` | A recognized runtime declaration cannot resolve to one comparable literal major | warning |
+| `VER003` | A required runtime source group has no recognized declaration | warning |
 
 See the
 [complete rule index](https://github.com/xixvivji/RepoInvariant/blob/main/docs/rules/README.md)
@@ -356,8 +408,8 @@ Parser compatibility is exercised offline against both independently authored st
 and licensed byte-for-byte syntax snapshots. The built-in scanners consume the Spring properties,
 Kubernetes manifest, and Maven compiler-properties snapshots. Node ESM/package metadata and Python
 project metadata are provenance fixtures that explicitly assert the current unsupported
-`init --detect` boundary; their presence does not claim Node or Python scanner support. Every copied
-file or range is tied to an immutable upstream commit and blob, records its length and SHA-256, and
+`init --detect` boundary for package metadata. Every copied file or range is tied to an immutable
+upstream commit and blob, records its length and SHA-256, and
 carries the applicable attribution or license. CI never fetches upstream content. See
 [`tests/fixtures/compatibility/THIRD_PARTY_NOTICES.md`](tests/fixtures/compatibility/THIRD_PARTY_NOTICES.md)
 for exact provenance and the compatibility boundary.
@@ -380,6 +432,7 @@ data. See the complete
 - [x] Text, JSON, Markdown, and SARIF reports
 - [x] Composite GitHub Action
 - [x] Java version contracts across Gradle, Maven, `.java-version`, Docker, CI, and documentation
+- [x] Node.js version contracts across version files, Dockerfiles, and GitHub Actions
 - [x] Experimental reusable parser plugin API
 - [x] PyPI trusted publishing and provenance-attested release automation
 - [x] Licensed upstream-syntax compatibility snapshots from external projects

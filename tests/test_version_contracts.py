@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 
 import repoinvariant.version_contracts as versions
+from repoinvariant.baseline import compute_scope_digest
+from repoinvariant.config import load_config
+from repoinvariant.doctor import build_doctor_report, strict_doctor_issues
 from repoinvariant.models import Severity
 from repoinvariant.resource_budget import ScanBudget
 from repoinvariant.version_contracts import scan_version_contracts
@@ -47,6 +50,113 @@ def test_versions_are_opt_in(tmp_path: Path) -> None:
 
     assert result.findings == []
     assert result.scanned_files == set()
+
+
+def test_node_contract_cross_checks_version_file_docker_and_ci(tmp_path: Path) -> None:
+    _write(tmp_path, "frontend/.nvmrc", "# local development\nv22.14.0\n")
+    _write(
+        tmp_path,
+        "frontend/Dockerfile",
+        "ARG NODE_VERSION=20\n"
+        "FROM docker.io/library/node:${NODE_VERSION}-alpine AS node\n"
+        "FROM node AS final\n"
+        "FROM registry.example/acme/node:18 AS private\n",
+    )
+    _write(
+        tmp_path,
+        ".github/workflows/ci.yml",
+        """jobs:
+  build:
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+          node-version-file: frontend/.nvmrc
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ""
+          node-version-file: frontend/.nvmrc
+""",
+    )
+    config = {
+        "versions": {
+            "node": {
+                "expected": "22",
+                "required": ["version_files", "dockerfiles", "workflows"],
+            },
+        },
+    }
+    result = scan_version_contracts(tmp_path, config)
+    assert [
+        (finding.code, finding.baseline_key, finding.location.path.name, finding.location.line)
+        for finding in result.findings
+        if finding.location is not None
+    ] == [
+        ("VER001", "node:mismatch:workflows:.github/workflows/ci.yml:24", "ci.yml", 6),
+        ("VER001", "node:mismatch:dockerfiles:frontend/Dockerfile:20", "Dockerfile", 2),
+    ]
+    assert len(result.findings) == 2
+    assert not strict_doctor_issues(
+        build_doctor_report(tmp_path, config, no_env=True, no_features=True)
+    )
+
+
+def test_node_derived_file_is_redacted_and_counted_once(tmp_path: Path) -> None:
+    _write(tmp_path, "frontend/.node-version", ">=22-sensitive-marker\n")
+    _write(
+        tmp_path,
+        ".github/workflows/ci.yml",
+        "jobs:\n  build:\n    steps:\n      - uses: actions/setup-node@v7\n"
+        "        with:\n          node-version-file: frontend/.node-version\n",
+    )
+    config = {"versions": {"node": {"expected": "22"}}}
+    result = scan_version_contracts(tmp_path, config)
+    assert len(result.findings) == 1
+    assert result.findings[0].code == "VER002"
+    assert result.findings[0].baseline_key == "node:dynamic:version_files:frontend/.node-version"
+    assert "sensitive-marker" not in str(result.findings)
+    assert result.scanned_files == {
+        Path(".github/workflows/ci.yml"),
+        Path("frontend/.node-version"),
+    }
+
+    config["versions"]["node"]["version_files"] = []
+    result = scan_version_contracts(tmp_path, config)
+    assert [finding.baseline_key for finding in result.findings] == [
+        "node:dynamic:workflows:frontend/.node-version",
+    ]
+    (tmp_path / "frontend/.node-version").unlink()
+    (tmp_path / "frontend/.node-version").symlink_to(tmp_path / ".github/workflows/ci.yml")
+    with pytest.raises(ValueError, match="symbolic links"):
+        scan_version_contracts(tmp_path, config)
+
+
+def test_node_required_coverage_and_scope_are_independent_of_java(tmp_path: Path) -> None:
+    raw_config = (
+        "version: 1\nversions:\n  java:\n    expected: '17'\n"
+        "    required: [dockerfiles]\n"
+    )
+    _write(tmp_path, ".repoinvariant.yml", raw_config)
+    _write(tmp_path, "Dockerfile", "FROM eclipse-temurin:17-jdk\n")
+    java_digest = compute_scope_digest(load_config(tmp_path))
+    _write(
+        tmp_path,
+        ".repoinvariant.yml",
+        raw_config
+        + "  node:\n    expected: '22'\n    required: [dockerfiles]\n"
+        + "rules:\n  VER003: 'off'\n",
+    )
+    config = load_config(tmp_path)
+    assert compute_scope_digest(config) != java_digest
+    result = scan_version_contracts(tmp_path, config)
+    assert result.findings == []
+    report = build_doctor_report(tmp_path, config, no_env=True, no_features=True)
+    issues = strict_doctor_issues(report)
+    assert len(issues) == 1
+    assert "node_dockerfiles" in issues[0]
+    assert not strict_doctor_issues(
+        build_doctor_report(tmp_path, config, no_env=True, no_features=True, no_versions=True)
+    )
 
 
 def test_matching_java_major_is_collected_across_all_sources(tmp_path: Path) -> None:
@@ -735,7 +845,7 @@ def test_invalid_expected_major_fails_closed(tmp_path: Path) -> None:
 
 
 def test_explicit_null_versions_fails_closed_for_library_callers(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="versions.java.*mapping"):
+    with pytest.raises(ValueError, match="versions.*mapping"):
         scan_version_contracts(tmp_path, {"versions": None})
 
 

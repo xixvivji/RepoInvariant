@@ -19,7 +19,8 @@ off a rule family when no supported artifacts for that scanner were found. Revie
 only after the repository has one canonical Java major.
 
 `doctor --strict` exits nonzero when an effective scanner scans no files or a source named in
-`versions.java.required` is empty, unmatched, or entirely ignored. Scanner families whose rules are
+`versions.java.required` or `versions.node.required` is empty, unmatched, or entirely ignored.
+Scanner families whose rules are
 all `off`, scanners disabled with `--no-*`, and optional unconfigured scanners do not fail strict
 diagnosis.
 
@@ -57,7 +58,7 @@ jobs:
           persist-credentials: false
       - name: Check repository contracts
         id: repoinvariant
-        uses: xixvivji/RepoInvariant@13d76e9e43a308f9adc592376112df27a35ef90d # v0.5.1
+        uses: xixvivji/RepoInvariant@40be0a205bbdd04fd74736a6e5d0f16a5eb2be57 # v0.6.0
         with:
           path: .
           format: sarif
@@ -88,7 +89,7 @@ jobs:
 `strict: "true"` runs `doctor --strict` before `check` on every workflow invocation. The diagnosis
 receives the same `path`, `config`, `baseline`, and `no-*` scanner selections as the contract check,
 so deleting, renaming, or ignoring every target of an effective scanner cannot turn the required
-check falsely green. An empty effective scanner or an unsatisfied required Java source returns exit
+check falsely green. An empty effective scanner or an unsatisfied required runtime source returns exit
 code `1`; invalid or unsafe configuration, baseline, or scanner input returns exit code `2`. In
 either case the contract check does not run and the workflow job fails.
 
@@ -174,7 +175,10 @@ Baseline review checklist:
 - Require CODEOWNER approval for the config, baseline, and workflow paths.
 - Run `repoinvariant doctor --strict --baseline .repoinvariant-baseline.json` and reject a scope
   mismatch.
-- Regenerate after resolved findings so stale entries do not accumulate.
+- Run `repoinvariant baseline prune` with the same scan options to review resolved entries.
+- Set `fail-on-stale-baseline: "true"` alongside the Action's `baseline` input to require
+  reviewed removals in the same pull request as the fix. The workflow reports a failure and
+  leaves the baseline file intact for review.
 
 ## Troubleshooting
 

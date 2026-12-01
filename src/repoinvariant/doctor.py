@@ -12,14 +12,14 @@ from typing import Any
 
 from repoinvariant import __version__
 from repoinvariant.baseline import compute_scope_digest, load_baseline
-from repoinvariant.config import CONFIG_NAME, VERSION_RULE_DEFAULTS
+from repoinvariant.config import CONFIG_NAME, VERSION_DEFAULTS, VERSION_RULE_DEFAULTS
 from repoinvariant.diagnostics import DiagnosticBudget, ScannerDiagnostics, SourceDiagnostics
 from repoinvariant.env_contracts import scan_env_contracts
 from repoinvariant.filesystem import MAX_SCAN_FILES
 from repoinvariant.models import ScanResult
 from repoinvariant.reporters import safe_console_text
 from repoinvariant.traceability import scan_traceability
-from repoinvariant.version_contracts import scan_version_contracts
+from repoinvariant.version_contracts import scan_version_contracts, version_source_name
 
 SCHEMA_VERSION = 1
 PATHS_PER_COLLECTION = 50
@@ -31,15 +31,6 @@ _SCANNERS = ("env", "features", "versions")
 _SOURCES = {
     "env": ("contracts", "compose", "kubernetes", "workflows", "spring"),
     "features": ("requirements", "specifications", "tests"),
-    "versions": (
-        "gradle",
-        "maven",
-        "version_files",
-        "dockerfiles",
-        "compose",
-        "workflows",
-        "docs",
-    ),
 }
 _RULES = {
     "ENV001": ("env", "error"),
@@ -125,15 +116,20 @@ def _configured_diagnostics(
         return diagnostics
 
     versions = config.get("versions")
-    java = versions.get("java") if isinstance(versions, Mapping) else None
-    mapping = java if isinstance(java, Mapping) else {}
-    required = set(_as_patterns(mapping.get("required")))
-    for source in _SOURCES[scanner]:
-        diagnostics.source(
-            source,
-            _as_patterns(mapping.get(source)),
-            required=source in required,
-        )
+    enabled_runtimes = versions if isinstance(versions, Mapping) else {}
+    configured = enabled_runtimes or {"java": {}}
+    for runtime, defaults in VERSION_DEFAULTS.items():
+        mapping = configured.get(runtime)
+        if not isinstance(mapping, Mapping):
+            continue
+        required = set(_as_patterns(mapping.get("required")))
+        for source in defaults:
+            if source not in {"ignore", "required"}:
+                diagnostics.source(
+                    version_source_name(runtime, source),
+                    _as_patterns(mapping.get(source, defaults[source] if enabled_runtimes else ())),
+                    required=source in required,
+                )
     return diagnostics
 
 
@@ -268,12 +264,12 @@ def _scanner_payload(
     files = _path_collection(result.scanned_files, budget)
     sources = [
         _source_payload(
-            diagnostics.sources[source],
+            source,
             state,
             budget,
-            required_missing=source in missing_required_sources,
+            required_missing=source.name in missing_required_sources,
         )
-        for source in _SOURCES[name]
+        for source in diagnostics.sources.values()
     ]
     return {
         "name": name,
@@ -332,8 +328,8 @@ def build_doctor_report(
         raise ValueError("doctor selection flags must be booleans")
     root = root.resolve(strict=True)
     versions = config.get("versions")
-    version_configured = isinstance(versions, Mapping) and isinstance(
-        versions.get("java"), Mapping
+    version_configured = isinstance(versions, Mapping) and any(
+        isinstance(versions.get(runtime), Mapping) for runtime in VERSION_DEFAULTS
     )
     configured = {"env": True, "features": True, "versions": version_configured}
     disabled = {
@@ -373,13 +369,11 @@ def build_doctor_report(
             scan_config,
             diagnostics=diagnostics[name],
         )
-        missing_required_sources[name] = {
-            finding.baseline_key.rsplit(":", 1)[-1]
-            for finding in results[name].findings
-            if finding.code == "VER003"
-            and isinstance(finding.baseline_key, str)
-            and finding.baseline_key.startswith("java:required:")
-        }
+        for finding in results[name].findings:
+            if finding.code == "VER003" and isinstance(finding.baseline_key, str):
+                runtime, separator, source = finding.baseline_key.partition(":required:")
+                if separator and runtime in VERSION_DEFAULTS:
+                    missing_required_sources[name].add(version_source_name(runtime, source))
         # Doctor reports scan coverage, never finding evidence or discovered identifiers.
         results[name].findings.clear()
         unique_files.update(results[name].scanned_files)

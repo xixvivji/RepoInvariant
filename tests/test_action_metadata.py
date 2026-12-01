@@ -15,13 +15,14 @@ def test_action_exposes_github_feedback_outputs() -> None:
         "required": False,
         "default": "",
     }
+    assert metadata["inputs"]["fail-on-stale-baseline"]["default"] == "false"
     assert metadata["inputs"]["strict"] == {
         "description": "Run doctor --strict before checking contracts.",
         "required": False,
         "default": "false",
     }
     assert metadata["inputs"]["no-versions"] == {
-        "description": "Set to true to skip Java version-contract checks.",
+        "description": "Set to true to skip runtime version-contract checks.",
         "required": False,
         "default": "false",
     }
@@ -33,6 +34,9 @@ def test_action_exposes_github_feedback_outputs() -> None:
 
     check_step = next(step for step in metadata["runs"]["steps"] if step.get("id") == "check")
     assert check_step["env"]["REPOINVARIANT_BASELINE"] == "${{ inputs.baseline }}"
+    assert check_step["env"]["REPOINVARIANT_FAIL_ON_STALE_BASELINE"] == (
+        "${{ inputs.fail-on-stale-baseline }}"
+    )
     assert check_step["env"]["REPOINVARIANT_STRICT"] == "${{ inputs.strict }}"
     assert check_step["env"]["REPOINVARIANT_NO_VERSIONS"] == (
         "${{ inputs.no-versions }}"
@@ -67,6 +71,7 @@ def test_action_forwards_valid_no_versions_boolean(
         "REPOINVARIANT_FORMAT": "text",
         "REPOINVARIANT_OUTPUT": "",
         "REPOINVARIANT_BASELINE": "",
+        "REPOINVARIANT_FAIL_ON_STALE_BASELINE": "false",
         "REPOINVARIANT_FAIL_ON": "error",
         "REPOINVARIANT_STRICT": "false",
         "REPOINVARIANT_NO_ENV": "false",
@@ -114,6 +119,7 @@ def test_action_strict_runs_doctor_before_check_with_shared_selection(
         "REPOINVARIANT_FORMAT": "sarif",
         "REPOINVARIANT_OUTPUT": "report path.sarif",
         "REPOINVARIANT_BASELINE": "baseline path.json",
+        "REPOINVARIANT_FAIL_ON_STALE_BASELINE": "true",
         "REPOINVARIANT_FAIL_ON": "warning",
         "REPOINVARIANT_STRICT": "true",
         "REPOINVARIANT_NO_ENV": "true",
@@ -156,6 +162,7 @@ def test_action_strict_runs_doctor_before_check_with_shared_selection(
         "--github-actions",
         "--format=sarif",
         "--fail-on=warning",
+        "--fail-on-stale-baseline",
         "--config=config path.yml",
         "--baseline=baseline path.json",
         "--no-env",
@@ -188,6 +195,7 @@ def test_action_strict_failure_stops_before_check(tmp_path: Path) -> None:
         "REPOINVARIANT_FORMAT": "text",
         "REPOINVARIANT_OUTPUT": "",
         "REPOINVARIANT_BASELINE": "",
+        "REPOINVARIANT_FAIL_ON_STALE_BASELINE": "false",
         "REPOINVARIANT_FAIL_ON": "error",
         "REPOINVARIANT_STRICT": "true",
         "REPOINVARIANT_NO_ENV": "false",
@@ -221,6 +229,7 @@ def test_action_rejects_invalid_no_versions_boolean(tmp_path: Path) -> None:
         "REPOINVARIANT_FORMAT": "text",
         "REPOINVARIANT_OUTPUT": "",
         "REPOINVARIANT_BASELINE": "",
+        "REPOINVARIANT_FAIL_ON_STALE_BASELINE": "false",
         "REPOINVARIANT_FAIL_ON": "error",
         "REPOINVARIANT_STRICT": "false",
         "REPOINVARIANT_NO_ENV": "false",
@@ -252,6 +261,7 @@ def test_action_rejects_invalid_strict_boolean(tmp_path: Path) -> None:
         "REPOINVARIANT_FORMAT": "text",
         "REPOINVARIANT_OUTPUT": "",
         "REPOINVARIANT_BASELINE": "",
+        "REPOINVARIANT_FAIL_ON_STALE_BASELINE": "false",
         "REPOINVARIANT_FAIL_ON": "error",
         "REPOINVARIANT_STRICT": "TRUE",
         "REPOINVARIANT_NO_ENV": "false",

@@ -1,5 +1,5 @@
 name: RepoInvariant
-description: Catch environment, traceability, and Java version contract drift before merge.
+description: Catch environment, traceability, and runtime version drift before merge.
 author: xixvivji
 
 branding:
@@ -27,6 +27,10 @@ inputs:
     description: Optional repository-relative baseline file for gradual adoption.
     required: false
     default: ""
+  fail-on-stale-baseline:
+    description: Fail when the selected baseline has resolved entries to prune.
+    required: false
+    default: "false"
   fail-on:
     description: Minimum blocking severity (error or warning).
     required: false
@@ -44,13 +48,13 @@ inputs:
     required: false
     default: "false"
   no-versions:
-    description: Set to true to skip Java version-contract checks.
+    description: Set to true to skip runtime version-contract checks.
     required: false
     default: "false"
 
 outputs:
   status:
-    description: Scan result after baseline filtering and fail-on (pass or fail).
+    description: Check result after applying finding and baseline policies (pass or fail).
     value: ${{ steps.check.outputs.status }}
   errors:
     description: Number of reported (unsuppressed) error findings.
@@ -89,6 +93,7 @@ runs:
         REPOINVARIANT_FORMAT: ${{ inputs.format }}
         REPOINVARIANT_OUTPUT: ${{ inputs.output }}
         REPOINVARIANT_BASELINE: ${{ inputs.baseline }}
+        REPOINVARIANT_FAIL_ON_STALE_BASELINE: ${{ inputs.fail-on-stale-baseline }}
         REPOINVARIANT_FAIL_ON: ${{ inputs.fail-on }}
         REPOINVARIANT_STRICT: ${{ inputs.strict }}
         REPOINVARIANT_NO_ENV: ${{ inputs.no-env }}
@@ -105,6 +110,17 @@ runs:
         if [[ -n "$REPOINVARIANT_BASELINE" ]]; then
           selection_args+=("--baseline=$REPOINVARIANT_BASELINE")
         fi
+        case "$REPOINVARIANT_FAIL_ON_STALE_BASELINE" in
+          true)
+            if [[ -z "$REPOINVARIANT_BASELINE" ]]; then
+              printf 'fail-on-stale-baseline requires the baseline input\n' >&2
+              exit 2
+            fi
+            ;;
+          false) ;;
+          *) printf 'fail-on-stale-baseline must be true or false, got %q\n' \
+            "$REPOINVARIANT_FAIL_ON_STALE_BASELINE" >&2; exit 2 ;;
+        esac
 
         case "$REPOINVARIANT_NO_ENV" in
           true) selection_args+=(--no-env) ;;
@@ -135,6 +151,9 @@ runs:
         esac
 
         args=(check --github-actions "--format=$REPOINVARIANT_FORMAT" "--fail-on=$REPOINVARIANT_FAIL_ON")
+        if [[ "$REPOINVARIANT_FAIL_ON_STALE_BASELINE" == true ]]; then
+          args+=(--fail-on-stale-baseline)
+        fi
         if (( ${#selection_args[@]} )); then
           args+=("${selection_args[@]}")
         fi

@@ -475,7 +475,108 @@ def test_baseline_stale_entries_are_nonblocking(tmp_path: Path, capsys) -> None:
     assert main(["check", str(tmp_path), "--baseline", ".repoinvariant-baseline.json"]) == 0
     captured = capsys.readouterr()
     assert "0 suppressed, 2 stale" in captured.err
-    assert "regenerate the baseline" in captured.err
+    assert "repoinvariant baseline prune" in captured.err
+
+
+def test_stale_baseline_gate_blocks_until_resolved_entries_are_pruned(
+    tmp_path: Path, capsys
+) -> None:
+    _write_baseline_fixture(tmp_path)
+    baseline_path = tmp_path / ".repoinvariant-baseline.json"
+    gate = ["--fail-on-stale-baseline"]
+    assert main(["check", str(tmp_path), *gate]) == 2
+    assert "requires --baseline" in capsys.readouterr().err
+    assert main(["baseline", str(tmp_path)]) == 0
+    capsys.readouterr()
+    original = baseline_path.read_bytes()
+    check = ["check", str(tmp_path), "--baseline", baseline_path.name, *gate]
+    assert main(check) == 0
+    capsys.readouterr()
+
+    (tmp_path / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+    assert main([*check, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["ok"] is False
+    assert report["exit_code"] == 1
+    assert report["findings"] == []
+    assert report["baseline"] == {
+        "suppressed_count": 1,
+        "stale_count": 1,
+        "fail_on_stale": True,
+        "blocking": True,
+    }
+    assert baseline_path.read_bytes() == original
+
+    assert main(["baseline", "prune", str(tmp_path), "--write"]) == 0
+    capsys.readouterr()
+    assert main(check) == 0
+
+
+def test_baseline_prune_removes_only_resolved_entries(tmp_path: Path, capsys) -> None:
+    _write_baseline_fixture(tmp_path)
+    baseline_path = tmp_path / "adoption.json"
+    assert main(["baseline", str(tmp_path), "--output", baseline_path.name, "--no-features"]) == 0
+    original = baseline_path.read_text(encoding="utf-8")
+    original_document = json.loads(original)
+    compose_path = tmp_path / "compose.yml"
+    original_compose = compose_path.read_text(encoding="utf-8")
+    compose_path.write_text(original_compose.replace("REQUIRED", "ADDED"), encoding="utf-8")
+    capsys.readouterr()
+
+    prune = ["baseline", "prune", str(tmp_path), "--baseline", baseline_path.name]
+    assert main([*prune, "--write"]) == 2
+    assert "scope does not match" in capsys.readouterr().err
+    assert baseline_path.read_text(encoding="utf-8") == original
+
+    prune.append("--no-features")
+    assert main(prune) == 0
+    assert capsys.readouterr().out == (
+        "Would remove 1 stale baseline entry.\n  ENV001 (error): 1\n"
+    )
+    assert baseline_path.read_text(encoding="utf-8") == original
+
+    assert main([*prune, "--write"]) == 0
+    assert "Removed 1 stale" in capsys.readouterr().out
+    original_document["findings"] = [
+        entry for entry in original_document["findings"] if entry["code"] == "ENV002"
+    ]
+    assert json.loads(baseline_path.read_text(encoding="utf-8")) == original_document
+    pruned = baseline_path.read_bytes()
+    assert main([*prune, "--write"]) == 0
+    assert "No stale" in capsys.readouterr().out
+    assert baseline_path.read_bytes() == pruned
+
+    check = ["check", str(tmp_path), "--baseline", baseline_path.name, "--no-features"]
+    assert main(check) == 1
+    report = capsys.readouterr().out
+    assert "ADDED" in report
+    assert "DECLARED" not in report
+
+    compose_path.write_text(original_compose, encoding="utf-8")
+    assert main(check) == 1
+    report = capsys.readouterr().out
+    assert "REQUIRED" in report
+    assert "DECLARED" not in report
+
+
+def test_baseline_prune_refuses_unsafe_or_invalid_input(tmp_path: Path, capsys) -> None:
+    _write_baseline_fixture(tmp_path)
+    assert main(["baseline", str(tmp_path)]) == 0
+    baseline_path = tmp_path / ".repoinvariant-baseline.json"
+    original = baseline_path.read_bytes()
+    alias = tmp_path / "alias.json"
+    alias.symlink_to(baseline_path)
+    prune = ["baseline", "prune", str(tmp_path), "--write"]
+
+    assert main([*prune, "--baseline", alias.name]) == 2
+    assert "symbolic link" in capsys.readouterr().err
+    assert baseline_path.read_bytes() == original
+
+    (tmp_path / "compose.yml").write_text("services: [\n", encoding="utf-8")
+    assert main(prune) == 2
+    assert capsys.readouterr().err
+    assert baseline_path.read_bytes() == original
 
 
 def test_baseline_refuses_overwrite_without_force_and_config_collision(

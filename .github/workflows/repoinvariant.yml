@@ -93,6 +93,37 @@ jobs:
           [[ "$REPOINVARIANT_ERRORS" == 0 ]]
           [[ "$REPOINVARIANT_WARNINGS" == 0 ]]
           [[ -z "$REPOINVARIANT_REPORT_PATH" ]]
+      - name: Resolve the accepted finding in the fixture
+        run: printf '# Resolved fixture\n' > tests/fixtures/action-warning/.env.example
+      - name: Exercise stale baseline policy
+        id: stale_fixture
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/action-warning
+          baseline: .repoinvariant-baseline.json
+          fail-on-stale-baseline: "true"
+          format: json
+          output: check-report.json
+          no-features: "true"
+      - name: Verify stale baseline failure and report
+        shell: bash
+        env:
+          REPOINVARIANT_OUTCOME: ${{ steps.stale_fixture.outcome }}
+          REPOINVARIANT_STATUS: ${{ steps.stale_fixture.outputs.status }}
+          REPOINVARIANT_ERRORS: ${{ steps.stale_fixture.outputs.errors }}
+          REPOINVARIANT_WARNINGS: ${{ steps.stale_fixture.outputs.warnings }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$REPOINVARIANT_OUTCOME" == failure ]]
+          [[ "$REPOINVARIANT_STATUS" == fail ]]
+          [[ "$REPOINVARIANT_ERRORS" == 0 ]]
+          [[ "$REPOINVARIANT_WARNINGS" == 0 ]]
+          jq -e '
+            .ok == false and .exit_code == 1 and .findings == [] and
+            .baseline.stale_count == 1 and .baseline.blocking == true
+          ' tests/fixtures/action-warning/check-report.json
+          git diff --exit-code -- tests/fixtures/action-warning/.repoinvariant-baseline.json
       - name: Upload RepoInvariant SARIF report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

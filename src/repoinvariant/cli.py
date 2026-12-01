@@ -28,7 +28,7 @@ from repoinvariant.doctor import (
 from repoinvariant.env_contracts import scan_env_contracts
 from repoinvariant.filesystem import atomic_write_text
 from repoinvariant.github_actions import emit_github_feedback
-from repoinvariant.models import ScanResult, Severity
+from repoinvariant.models import BaselineStatus, ScanResult, Severity
 from repoinvariant.plugin_api import (
     LoadedPlugin,
     load_plugins,
@@ -115,6 +115,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--baseline",
         type=Path,
         help="suppress findings accepted in a repository baseline",
+    )
+    check.add_argument(
+        "--fail-on-stale-baseline",
+        action="store_true",
+        help="fail if the selected baseline has resolved entries to prune",
     )
     check.add_argument("--github-actions", action="store_true", help=argparse.SUPPRESS)
 
@@ -234,8 +239,9 @@ def _scan(
 
 
 def _check(args: argparse.Namespace) -> int:
-    baseline_counts: tuple[int, int] | None = None
     try:
+        if args.fail_on_stale_baseline and args.baseline is None:
+            raise ValueError("--fail-on-stale-baseline requires --baseline")
         root = _resolve_root(args.path)
         if args.baseline and args.output and _same_path(root, args.baseline, args.output):
             raise ValueError("baseline file and report output must be different paths")
@@ -264,7 +270,11 @@ def _check(args: argparse.Namespace) -> int:
                 plugin_scope=plugin_scope,
             )
             result = application.result
-            baseline_counts = (application.suppressed_count, application.stale_count)
+            result.baseline = BaselineStatus(
+                suppressed_count=application.suppressed_count,
+                stale_count=application.stale_count,
+                fail_on_stale=args.fail_on_stale_baseline,
+            )
             if not args.github_actions:
                 print(
                     "RepoInvariant baseline: "
@@ -296,12 +306,18 @@ def _check(args: argparse.Namespace) -> int:
             destination = sys.stderr if args.github_actions else sys.stdout
             print(report, end="", file=destination)
         if args.github_actions:
-            if baseline_counts is not None:
-                suppressed_count, stale_count = baseline_counts
+            if result.baseline is not None:
                 print(
                     "::notice title=RepoInvariant baseline::"
-                    f"{suppressed_count} suppressed, {stale_count} stale."
+                    f"{result.baseline.suppressed_count} suppressed, "
+                    f"{result.baseline.stale_count} stale."
                 )
+                if result.baseline.blocks:
+                    print(
+                        "::error title=RepoInvariant baseline::"
+                        "The baseline has resolved entries. Run repoinvariant baseline prune "
+                        "with the same scan options and review the removals."
+                    )
             emit_github_feedback(result, root, fail_on, output)
     except (OSError, UnicodeError, ValueError) as exc:
         _print_error(exc)

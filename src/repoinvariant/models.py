@@ -60,12 +60,26 @@ class Finding:
         return payload
 
 
+@dataclass(frozen=True, slots=True)
+class BaselineStatus:
+    """Counts and policy for an adoption baseline selected by a check."""
+
+    suppressed_count: int
+    stale_count: int
+    fail_on_stale: bool
+
+    @property
+    def blocks(self) -> bool:
+        return self.fail_on_stale and self.stale_count > 0
+
+
 @dataclass(slots=True)
 class ScanResult:
     """Aggregate scanner output used to decide the command exit status."""
 
     findings: list[Finding] = field(default_factory=list)
     scanned_files: set[Path] = field(default_factory=set)
+    baseline: BaselineStatus | None = field(default=None, kw_only=True)
 
     @property
     def error_count(self) -> int:
@@ -77,12 +91,12 @@ class ScanResult:
 
     @property
     def ok(self) -> bool:
-        return self.error_count == 0
+        return not self.blocks()
 
     def blocks(self, fail_on: Severity = Severity.ERROR) -> bool:
-        """Return whether findings meet the configured failure threshold."""
+        """Return whether findings or the selected baseline policy block the check."""
 
-        if self.error_count:
+        if self.error_count or (self.baseline is not None and self.baseline.blocks):
             return True
         return fail_on is Severity.WARNING and self.warning_count > 0
 

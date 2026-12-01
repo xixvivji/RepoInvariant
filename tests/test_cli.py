@@ -478,6 +478,41 @@ def test_baseline_stale_entries_are_nonblocking(tmp_path: Path, capsys) -> None:
     assert "repoinvariant baseline prune" in captured.err
 
 
+def test_stale_baseline_gate_blocks_until_resolved_entries_are_pruned(
+    tmp_path: Path, capsys
+) -> None:
+    _write_baseline_fixture(tmp_path)
+    baseline_path = tmp_path / ".repoinvariant-baseline.json"
+    gate = ["--fail-on-stale-baseline"]
+    assert main(["check", str(tmp_path), *gate]) == 2
+    assert "requires --baseline" in capsys.readouterr().err
+    assert main(["baseline", str(tmp_path)]) == 0
+    capsys.readouterr()
+    original = baseline_path.read_bytes()
+    check = ["check", str(tmp_path), "--baseline", baseline_path.name, *gate]
+    assert main(check) == 0
+    capsys.readouterr()
+
+    (tmp_path / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+    assert main([*check, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["ok"] is False
+    assert report["exit_code"] == 1
+    assert report["findings"] == []
+    assert report["baseline"] == {
+        "suppressed_count": 1,
+        "stale_count": 1,
+        "fail_on_stale": True,
+        "blocking": True,
+    }
+    assert baseline_path.read_bytes() == original
+
+    assert main(["baseline", "prune", str(tmp_path), "--write"]) == 0
+    capsys.readouterr()
+    assert main(check) == 0
+
+
 def test_baseline_prune_removes_only_resolved_entries(tmp_path: Path, capsys) -> None:
     _write_baseline_fixture(tmp_path)
     baseline_path = tmp_path / "adoption.json"

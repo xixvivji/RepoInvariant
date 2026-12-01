@@ -65,6 +65,7 @@ fork safety, and baseline protection, follow the
 | `format` | `text` | `text`, `json`, `markdown`, or `sarif`. |
 | `output` | empty | Optional repository-relative report path. |
 | `baseline` | empty | Optional repository-relative adoption baseline. |
+| `fail-on-stale-baseline` | `false` | Fail when the selected baseline contains resolved entries. |
 | `fail-on` | `error` | Blocking threshold: `error` or `warning`. |
 | `strict` | `false` | Run `doctor --strict` before the contract check. |
 | `no-env` | `false` | Skip environment-contract checks. |
@@ -291,7 +292,7 @@ repoinvariant check . --baseline .repoinvariant-baseline.json
 records blocking findings. A check using that baseline suppresses matching rule/entity/severity
 identities from reports, GitHub annotations, and the exit decision; new identities still behave
 normally. Messages and source locations are evidence, not identity, so moving the same violation
-does not make it new. Resolved entries become non-blocking `stale` entries. Remove them promptly:
+does not make it new. Resolved entries become `stale` entries. Remove them promptly:
 if an identical violation returns while its stale entry remains, it is still accepted.
 
 The baseline is bound to the effective configuration and enabled scanner set. Use the same
@@ -325,6 +326,24 @@ switches, and plugin selections. The command returns `0` for a successful previe
 (including when nothing needs removal), or `2` for invalid input or a scan error. To generate a
 baseline for a repository directory named `prune`, pass `./prune` as the path.
 
+Once your team wants fixes and baseline cleanup to land together, enable the maintenance gate:
+
+```bash
+repoinvariant check . --baseline .repoinvariant-baseline.json --fail-on-stale-baseline
+```
+
+```yaml
+with:
+  baseline: .repoinvariant-baseline.json
+  fail-on-stale-baseline: "true"
+```
+
+The gate returns exit code `1` when any resolved entry remains. Run `baseline prune` with the same
+scan options and review the removals. JSON reports for a selected baseline include a `baseline`
+object with `suppressed_count`, `stale_count`, `fail_on_stale`, and `blocking`. SARIF results and
+the Action's `errors` and `warnings` outputs count findings, while the `status` output includes the
+baseline policy. A selected baseline is required when the gate is enabled.
+
 Before using `baseline --force`, run a baseline-free `check`, review every current finding, and
 inspect the baseline diff. Regeneration accepts all findings visible in that scan, including newly
 introduced ones.
@@ -338,8 +357,9 @@ repoinvariant check . --format markdown --output repoinvariant-report.md
 repoinvariant check . --format sarif --output repoinvariant-report.sarif
 ```
 
-Exit code `0` means no blocking drift, `1` means a configured contract failed, and `2` means
-the command or configuration was invalid. Add `--fail-on warning` for a stricter merge gate.
+Exit code `0` means the check passed, `1` means a contract or baseline policy blocked it, and
+`2` means the command or configuration was invalid. Add `--fail-on warning` for a stricter
+finding threshold.
 
 ## Finding codes
 

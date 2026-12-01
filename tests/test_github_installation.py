@@ -10,7 +10,7 @@ CODEQL_UPLOAD = (
 )
 REPOINVARIANT_ACTION = (
     "xixvivji/RepoInvariant@"
-    "13d76e9e43a308f9adc592376112df27a35ef90d # v0.5.1"
+    "40be0a205bbdd04fd74736a6e5d0f16a5eb2be57 # v0.6.0"
 )
 
 

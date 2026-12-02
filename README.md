@@ -9,7 +9,7 @@
 > Alpha: catch contract drift across repository artifacts before merge.
 
 RepoInvariant is a deterministic CLI and GitHub Action that checks whether the contracts spread
-across your repository still agree. It focuses on three expensive, repeatable failure modes:
+across your repository still agree. It focuses on four repeatable failure modes:
 
 - environment variables drifting between `.env.example`, Docker Compose, Kubernetes,
   GitHub Actions, and Spring configuration;
@@ -20,6 +20,15 @@ across your repository still agree. It focuses on three expensive, repeatable fa
 
 It reports exact evidence instead of guessing intent. No API key, LLM, or source upload is
 required.
+
+## Maintainer contributions · Jiwon Kim
+
+- I added a check that compares the declared Node.js major across version files, Dockerfiles and GitHub Actions workflows. [Node.js version check](https://github.com/xixvivji/RepoInvariant/commit/8fe50e5eb75066be598d84045c3a095e3ce14f5c)
+- I added a baseline pruning command and an optional check that fails CI when a resolved finding still appears in the baseline. [Stale baseline check](https://github.com/xixvivji/RepoInvariant/commit/a97d577d4dbe0c452af332115ba393747a1b3010)
+
+![UI concept generated from the CLI’s ticket-service-drift example. The shipped interfaces are the CLI and GitHub Action.](<docs/images/ui-concept.webp>)
+
+*UI concept generated from the CLI’s ticket-service-drift example. The shipped interfaces are the CLI and GitHub Action.*
 
 ## Status
 
